@@ -9,10 +9,12 @@ the artifact is regenerated. The spec file is not in the sdist, and this
 suite is what a packager runs from there.
 """
 
+import unicodedata
+
 from hypothesis import assume, example, given, settings, strategies as st
 
 import numberwords
-from numberwords._mizo import SUPPORTS
+from numberwords._mizo import LEXICON, PARSE, SUPPORTS
 
 LOW, HIGH = SUPPORTS
 
@@ -73,10 +75,45 @@ def test_formatting_then_parsing_returns_the_number(n):
     assert numberwords.text_to_number(numberwords.number_to_text(n)) == n
 
 
+def _variants(n, text, lexicon, parse):
+    """Apply one declared variation at a time, without asking the parser which ones work."""
+    variants = set()
+    if parse.get("case_insensitive"):
+        variants.add(text.upper())
+    if parse.get("strip_diacritics"):
+        decomposed = unicodedata.normalize("NFD", text)
+        variants.add("".join(c for c in decomposed if not unicodedata.combining(c)))
+
+    # Extra forms are accepted only for a freestanding word, never inside a compound.
+    for table, fields in parse.get("accepted_forms", {}).items():
+        entry = lexicon[table].get(n, {})
+        if text in entry.values():
+            variants.update(entry[field] for field in fields)
+
+    # Match tokens, so an alias for one scale cannot rewrite part of another.
+    words = text.split()
+    for alternate, word in parse.get("aliases", {}).items():
+        if word in words:
+            variants.add(" ".join(alternate if w == word else w for w in words))
+    for separator in parse.get("word_separators", ()):
+        variants.add(separator.join(words))
+    for connector in parse.get("connectors", ()):
+        if connector in words:
+            i = words.index(connector)
+            variants.add(" ".join(words[:i] + [connector] + words[i:]))
+
+    variants.discard(text)
+    return sorted(variants)
+
+
+@example(1)
 @example(_TOP_POWER)
 @example(HIGH)
 @_RUN
 @given(n=_NUMBERS)
 def test_parsing_then_formatting_returns_the_canonical_spelling(n):
-    text = numberwords.number_to_text(n)
-    assert numberwords.number_to_text(numberwords.text_to_number(text)) == text
+    canonical = numberwords.number_to_text(n)
+    variants = _variants(n, canonical, LEXICON, PARSE)
+    assume(variants)
+    for text in variants:
+        assert numberwords.number_to_text(numberwords.text_to_number(text)) == canonical
